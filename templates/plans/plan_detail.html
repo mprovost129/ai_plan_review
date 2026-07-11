@@ -1,0 +1,334 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ plan }}{% endblock %}
+
+{% block content %}
+<p><a href="{% url 'plans:project-detail' plan.project.pk %}">&larr; {{ plan.project.name }}</a></p>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1>
+        {{ plan.label }} <small class="text-muted">{{ plan.get_jurisdiction_display }}</small>
+        {% if plan.health_status == 'not_checked' %}
+        <span class="badge text-bg-secondary align-middle">Not yet checked</span>
+        {% elif plan.health_status == 'violations' %}
+        <span class="badge text-bg-danger align-middle">{{ plan.violation_count }} violation{{ plan.violation_count|pluralize }}</span>
+        {% elif plan.health_status == 'warnings' %}
+        <span class="badge text-bg-warning align-middle">{{ plan.warning_count }} warning{{ plan.warning_count|pluralize }}</span>
+        {% else %}
+        <span class="badge text-bg-success align-middle">Looks good</span>
+        {% endif %}
+    </h1>
+    <div class="d-flex gap-2">
+        <a class="btn btn-outline-secondary" href="{% url 'plans:plan-update' plan.pk %}">Edit</a>
+        <a class="btn btn-outline-danger" href="{% url 'plans:plan-delete' plan.pk %}">Delete</a>
+        <form method="post" action="{% url 'plans:plan-run-checks' plan.pk %}">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-primary">Run Rule Checks</button>
+        </form>
+    </div>
+</div>
+
+<div class="d-flex justify-content-between align-items-center mt-2 mb-2">
+    <h2 class="h4 mb-0">Drawing</h2>
+    {% if plan.drawing_file %}
+    <div class="d-flex gap-2">
+        <form method="post" action="{% url 'plans:plan-extract-text' plan.pk %}">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-outline-primary">Extract Text</button>
+        </form>
+        <form method="post" action="{% url 'plans:plan-recognize-rooms' plan.pk %}" class="d-flex align-items-center gap-1">
+            {% csrf_token %}
+            <label class="small text-muted mb-0" for="page_number">Page</label>
+            <input type="number" name="page_number" id="page_number" value="1" min="1"
+                   class="form-control form-control-sm" style="width: 4.5rem;"
+                   title="Which sheet to analyze — the floor plan usually isn't page 1 in a multi-sheet set">
+            <button type="submit" class="btn btn-sm btn-outline-primary" title="Uses a paid Anthropic API call">Recognize Rooms (AI, paid)</button>
+        </form>
+        <form method="post" action="{% url 'plans:plan-auto-recognize-rooms' plan.pk %}">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-outline-primary"
+                    title="Finds sheets titled '... Floor Plan' automatically and recognizes each — no page number needed. Uses one paid Anthropic API call per floor plan page found.">
+                Auto-Detect Floor Plans (AI, paid)
+            </button>
+        </form>
+    </div>
+    {% endif %}
+</div>
+{% if plan.drawing_file %}
+<p>
+    <a href="{{ plan.drawing_file.url }}" target="_blank" rel="noopener">{{ plan.drawing_file.name }}</a>
+    {% if plan.text_extracted_at %}
+    <small class="text-muted">&middot; text last extracted {{ plan.text_extracted_at }}</small>
+    {% endif %}
+</p>
+{% if plan.extracted_text %}
+<details class="mb-2">
+    <summary>Extracted text</summary>
+    <pre class="border rounded p-2 bg-light" style="max-height: 300px; overflow: auto; white-space: pre-wrap;">{{ plan.extracted_text }}</pre>
+</details>
+{% endif %}
+{% if plan.extracted_tables %}
+<details class="mb-2">
+    <summary>Extracted tables ({{ plan.extracted_tables|length }})</summary>
+    {% for table in plan.extracted_tables %}
+    <table class="table table-sm table-bordered mt-2">
+        <tbody>
+            {% for row in table %}
+            <tr>
+                {% for cell in row %}
+                <td>{{ cell|default:'' }}</td>
+                {% endfor %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endfor %}
+</details>
+{% endif %}
+{% if plan.drawing_file and not plan.text_extracted_at %}
+<p class="text-muted">Not extracted yet &mdash; click "Extract Text" above.</p>
+{% endif %}
+{% if recognized_rooms %}
+<details class="mb-2" open>
+    <summary>Recognized rooms ({{ recognized_rooms|length }})</summary>
+    <p class="text-muted small mb-2">
+        AI-generated visual interpretation of the analyzed sheet(s) (Claude
+        vision, last run {{ plan.rooms_recognized_at }}) &mdash; approximate
+        boundaries only, not precise CAD geometry. Rooms may be missed,
+        mislabeled, or placed inaccurately. Verify against the actual
+        drawing before relying on this.
+    </p>
+    <table class="table table-sm table-bordered">
+        <thead>
+            <tr>
+                <th>Page</th>
+                <th>Label</th>
+                <th>Bounding box (normalized 0&ndash;1)</th>
+                <th>Confidence</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for room in recognized_rooms %}
+            <tr>
+                <td>{{ room.page }}</td>
+                <td>{{ room.label }}</td>
+                <td class="text-muted">
+                    x: {{ room.bounding_box.x_min }}&ndash;{{ room.bounding_box.x_max }},
+                    y: {{ room.bounding_box.y_min }}&ndash;{{ room.bounding_box.y_max }}
+                </td>
+                <td>{{ room.confidence }}</td>
+                <td class="text-end">
+                    <a class="btn btn-sm btn-outline-secondary"
+                       href="{% url 'plans:room-create' plan.pk %}?label={{ room.label|urlencode }}&room_type={{ room.guessed_room_type|urlencode }}">
+                        + Add as Room
+                    </a>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</details>
+<div class="mb-2">
+    <p class="text-muted small mb-1">
+        View a recognized page with rooms outlined and color-coded by
+        Stage 1 finding status:
+        <span class="badge" style="background-color:#dc3545;">violation</span>
+        <span class="badge" style="background-color:#ffc107; color:#000;">warning</span>
+        <span class="badge" style="background-color:#198754;">no findings</span>
+        <span class="badge" style="background-color:#6c757d;">not yet added to checklist</span>
+    </p>
+    {% for page_number in recognized_room_pages %}
+    <a class="btn btn-sm btn-outline-secondary"
+       href="{% url 'plans:plan-annotated-image' plan.pk %}?page={{ page_number }}" target="_blank">
+        View Page {{ page_number }} Annotated
+    </a>
+    {% endfor %}
+</div>
+{% elif plan.drawing_file %}
+<p class="text-muted">No rooms recognized yet &mdash; click "Recognize Rooms" above.</p>
+{% endif %}
+{% else %}
+<p class="text-muted">
+    No drawing uploaded yet.
+    <a href="{% url 'plans:plan-update' plan.pk %}">Upload a PDF</a>.
+</p>
+{% endif %}
+
+<h2 class="h4 mt-4">
+    Findings
+    {% if plan.checks_run_at %}
+    <small class="text-muted">&middot; last checked {{ plan.checks_run_at }}</small>
+    {% endif %}
+</h2>
+{% if plan.findings.all %}
+<p class="text-muted small mb-2">
+    Suggested fixes are mechanical restatements of the specific numbers each
+    check computed &mdash; a fix that resolves the check, not necessarily
+    the designer's best option (e.g. relocating a wall may work better than
+    resizing a window).
+</p>
+{% endif %}
+{% if plan.findings.all %}
+<table class="table table-sm align-middle">
+    <thead>
+        <tr>
+            <th>Severity</th>
+            <th>Category</th>
+            <th>Message</th>
+            <th>Suggested Fix</th>
+            <th>Code Reference</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for finding in plan.findings.all %}
+        <tr>
+            <td>
+                {% if finding.severity == 'violation' %}
+                <span class="badge text-bg-danger">Violation</span>
+                {% elif finding.severity == 'warning' %}
+                <span class="badge text-bg-warning">Warning</span>
+                {% else %}
+                <span class="badge text-bg-info">Info</span>
+                {% endif %}
+            </td>
+            <td>{{ finding.get_category_display }}</td>
+            <td>{{ finding.message }}</td>
+            <td>{{ finding.suggested_fix }}</td>
+            <td class="text-muted">{{ finding.code_reference }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="text-muted">No findings yet &mdash; fill in the checklist below and run rule checks.</p>
+{% endif %}
+
+<div class="d-flex justify-content-between align-items-center mt-4 mb-2">
+    <h2 class="h4 mb-0">Rooms</h2>
+    <a class="btn btn-sm btn-outline-primary" href="{% url 'plans:room-create' plan.pk %}">Add Room</a>
+</div>
+{% if plan.rooms.all %}
+<table class="table table-sm">
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Ceiling Ht.</th>
+            <th>Door</th>
+            <th>Smoke/CO</th>
+            <th></th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for room in plan.rooms.all %}
+        <tr>
+            <td>{{ room.name }}</td>
+            <td>{{ room.get_room_type_display }}</td>
+            <td>{{ room.ceiling_height_in }}"</td>
+            <td>
+                {% if room.door_role %}
+                <span class="badge text-bg-light border">{{ room.get_door_role_display }}</span>
+                {% endif %}
+                {% if room.door_width_in %}{{ room.door_width_in }}"{% if room.door_height_in %} &times; {{ room.door_height_in }}"{% endif %}{% endif %}
+            </td>
+            <td>
+                {{ room.has_smoke_detector|yesno:"Yes,No" }}
+                {% if room.has_smoke_detector and room.smoke_detector_type %}({{ room.get_smoke_detector_type_display }}){% endif %}
+                / {{ room.has_co_alarm|yesno:"Yes,No" }}
+            </td>
+            <td class="text-end">
+                <a href="{% url 'plans:room-update' room.pk %}">Edit</a>
+                &middot;
+                <a href="{% url 'plans:room-delete' room.pk %}">Delete</a>
+            </td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="text-muted">No rooms entered yet.</p>
+{% endif %}
+
+<div class="d-flex justify-content-between align-items-center mt-4 mb-2">
+    <h2 class="h4 mb-0">Stairs</h2>
+    <a class="btn btn-sm btn-outline-primary" href="{% url 'plans:stair-create' plan.pk %}">Add Stair</a>
+</div>
+{% if plan.stairs.all %}
+<table class="table table-sm">
+    <thead>
+        <tr>
+            <th>Label</th>
+            <th>Width</th>
+            <th>Tread</th>
+            <th>Riser</th>
+            <th>Risers</th>
+            <th>Headroom</th>
+            <th>Handrail</th>
+            <th>Guardrail</th>
+            <th></th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for stair in plan.stairs.all %}
+        <tr>
+            <td>{{ stair.label }}</td>
+            <td>{{ stair.width_in }}"</td>
+            <td>{{ stair.tread_depth_in }}"</td>
+            <td>{{ stair.riser_height_in }}"</td>
+            <td>{{ stair.riser_count|default:"—" }}</td>
+            <td>{{ stair.headroom_in }}"</td>
+            <td>{{ stair.has_handrail|yesno:"Yes,No" }}{% if stair.has_handrail and stair.handrail_height_in %} ({{ stair.handrail_height_in }}"){% endif %}</td>
+            <td>{{ stair.has_guardrail|yesno:"Yes,No" }}{% if stair.has_guardrail and stair.guardrail_height_in %} ({{ stair.guardrail_height_in }}"){% endif %}</td>
+            <td class="text-end">
+                <a href="{% url 'plans:stair-update' stair.pk %}">Edit</a>
+                &middot;
+                <a href="{% url 'plans:stair-delete' stair.pk %}">Delete</a>
+            </td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="text-muted">No stairs entered yet.</p>
+{% endif %}
+
+<div class="row mt-4">
+    <div class="col-md-6">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <h2 class="h4 mb-0">Garage</h2>
+            <a class="btn btn-sm btn-outline-primary" href="{% url 'plans:garage-update' plan.pk %}">
+                {% if garage %}Edit{% else %}Add{% endif %}
+            </a>
+        </div>
+        {% if garage %}
+        <ul class="text-muted">
+            <li>Attached: {{ garage.is_attached|yesno:"Yes,No" }}</li>
+            <li>Fire-rated separation wall: {{ garage.separation_wall_fire_rated|yesno:"Yes,No" }}</li>
+            <li>Fire-rated door: {{ garage.door_fire_rated|yesno:"Yes,No" }}</li>
+            <li>Self-closing door: {{ garage.door_self_closing|yesno:"Yes,No" }}</li>
+        </ul>
+        {% else %}
+        <p class="text-muted">Not entered yet.</p>
+        {% endif %}
+    </div>
+    <div class="col-md-6">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <h2 class="h4 mb-0">Insulation Schedule</h2>
+            <a class="btn btn-sm btn-outline-primary" href="{% url 'plans:insulation-update' plan.pk %}">
+                {% if insulation_schedule %}Edit{% else %}Add{% endif %}
+            </a>
+        </div>
+        {% if insulation_schedule %}
+        <ul class="text-muted">
+            <li>Climate zone: {{ insulation_schedule.climate_zone|default:"—" }}</li>
+            <li>Wall: {{ insulation_schedule.wall_rvalue|default:"—" }}</li>
+            <li>Ceiling: {{ insulation_schedule.ceiling_rvalue|default:"—" }}</li>
+            <li>Floor: {{ insulation_schedule.floor_rvalue|default:"—" }}</li>
+        </ul>
+        {% else %}
+        <p class="text-muted">Not entered yet.</p>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

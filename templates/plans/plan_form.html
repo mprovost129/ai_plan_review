@@ -1,0 +1,21 @@
+{% extends 'base.html' %}
+
+{% block title %}{% if object %}Edit Plan{% else %}New Plan{% endif %}{% endblock %}
+
+{% block content %}
+<h1>
+    {% if object %}Edit Plan{% else %}New Plan{% endif %}
+    &mdash; {% if object %}{{ object.project.name }}{% else %}{{ project.name }}{% endif %}
+</h1>
+
+<form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="btn btn-primary">Save</button>
+    {% if object %}
+    <a class="btn btn-link" href="{% url 'plans:plan-detail' object.pk %}">Cancel</a>
+    {% else %}
+    <a class="btn btn-link" href="{% url 'plans:project-detail' project.pk %}">Cancel</a>
+    {% endif %}
+</form>
+{% endblock %}

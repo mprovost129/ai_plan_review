@@ -1,0 +1,248 @@
+# AI Building Inspection Assistant
+
+## Concept
+
+An AI Building Inspection Assistant that acts like a spell checker for residential
+construction drawings. It reviews plans, identifies potential code and design
+issues, explains why they matter, and suggests possible corrections. It is
+intended to assist designers — **not** replace professional judgment or code
+officials.
+
+### Core Vision
+
+- Automatically review residential plans before submission.
+- Flag potential code violations and missing details.
+- Provide explanations and suggested fixes.
+- Integrate directly into the design workflow.
+
+### Development Roadmap
+
+1. **Rule Checker** — check smoke/CO detectors, stair geometry, ceiling
+   heights, door widths, egress windows, guardrails, handrails, ventilation,
+   garage separation, insulation schedules, and other rule-based items.
+2. **Drawing Understanding** — read PDF, DWG, or DXF files and recognize
+   walls, windows, doors, rooms, stairs, beams, foundations, and roof framing.
+3. **Code Checking** — support a specific jurisdiction (start with
+   Massachusetts) and run thousands of automated checks against the
+   applicable residential code.
+4. **Explain Findings** — highlight issues directly on the plan, explain the
+   applicable requirement, and reference the relevant code section.
+5. **Suggest Fixes** — recommend practical design changes such as resizing
+   windows, adjusting stairs, or relocating framing to resolve issues.
+
+### Example Findings (illustrative)
+
+- Missing smoke detector outside Bedroom 3.
+- Stair headroom appears below minimum requirement.
+- Bedroom egress window may be undersized.
+- Beam span may require engineering review.
+- Missing GFCI protection in garage.
+- Required carbon monoxide alarms not shown.
+
+### Designer Dashboard
+
+- Overall Plan Health score.
+- Structure, Code, Energy, and Accessibility status.
+- Live issue updates as drawings change.
+
+### Integration Opportunities
+
+Draw house → generate wall assemblies → estimate lumber → run AI inspection
+→ review correction list → export permit-ready plans.
+
+### Why This Has Potential
+
+- Reduces repetitive plan review.
+- Helps catch common errors before permit submission.
+- Improves quality and consistency.
+- Fits naturally with existing residential design and estimating software.
+
+### Recommendation
+
+Begin with Massachusetts residential code and build a highly accurate review
+assistant before expanding to additional jurisdictions.
+
+## Current State
+
+This repo is an early-stage Django project for the assistant above. Stage 1
+(Rule Checker) has a first pass in code, now with Stage 3's first pass of
+Massachusetts-verified thresholds/citations layered in (see below); Stage 2
+(Drawing Understanding) has a narrow first slice (PDF text/table extraction
+only — no geometry recognition); the rest of Stages 3-5 (on-plan findings
+UI, fix suggestions, dashboard) have not been started. What's in place
+today:
+
+- **Stack**: Django 6.0, PostgreSQL, Redis (cache), Gunicorn + Whitenoise
+  (prod serving), django-axes (login brute-force protection), pytest +
+  pytest-django, ruff for lint/format.
+- **Apps**:
+  - `users` — custom `User` model (`users/models.py`), email as
+    `USERNAME_FIELD`, no username field.
+  - `core` — currently just a `HomeView` (`core/views.py`) rendering
+    `templates/core/home.html`.
+  - `plans` — Stage 1 rule checker. Models (`plans/models.py`):
+    `Project` (owned by a `User`) → `Plan` revisions → `Room` / `Stair` /
+    `Garage` / `InsulationSchedule` checklist entries → `Finding` results.
+    The checklist is filled in manually — there's no drawing parsing yet, so
+    this only works off of manually entered dimensions/flags. `plans/rules.py`
+    holds the check functions (`run_all_checks(plan)` clears and regenerates
+    a plan's findings) covering smoke/CO alarms, ceiling height, door width,
+    egress windows, ventilation, GFCI, stair geometry, handrails, guardrails,
+    garage separation, and insulation schedule completeness. Targets 780 CMR
+    51 (Massachusetts Residential Code, 10th ed., IRC 2021 + MA amendments),
+    for NEW construction only (not existing-building alterations). Each
+    check's `code_reference` states whether the value is confirmed matching
+    base IRC 2021 as adopted by MA, or is a Massachusetts amendment — see
+    the module docstring in `plans/rules.py` for the full per-category
+    verification writeup. The MA dual primary/secondary egress door
+    requirement, the photoelectric smoke alarm requirement, and the
+    handrail riser-count (4+) threshold are now modeled via `Room.door_role`
+    /`door_height_in`, `Room.smoke_detector_type`, and `Stair.riser_count`
+    respectively. Insulation R-values remain presence-checked only (not
+    against a numeric minimum), since MA's actual minimums depend on
+    municipal energy-code adoption, climate zone, and compliance path — no
+    single statewide number applies. This was a research pass done via web
+    search against secondary sources (UpCodes, Mass.gov, Cornell LII), not
+    a licensed code official's review — treat it as a strong first pass,
+    not a compliance guarantee.
+
+    Stage 5 first slice — suggested fixes: every `Finding` has a
+    `suggested_fix` (`plans/models.py`), populated at every finding call
+    site in `plans/rules.py` (all threaded through the `_finding()` helper's
+    new `suggested_fix` param). These are deterministic, mechanical
+    restatements of the specific numbers the check already computed (e.g.
+    "raise Bedroom 1's ceiling to at least 84\", currently 70\"") — no AI
+    involved, and explicitly not a claim that it's the designer's *best*
+    option (e.g. relocating a wall vs. resizing a window), just *a* fix
+    that resolves that specific check. Shown in a "Suggested Fix" column on
+    the plan detail page's findings table, with a caveat line above it.
+    `plans/tests/test_rules.py::test_every_finding_has_a_suggested_fix` is
+    a regression guard (comprehensive multi-violation plan, asserts every
+    returned Finding has a non-empty `suggested_fix`) — easy to forget when
+    adding a new finding call site later.
+    Two ways to enter checklist data and trigger checks:
+    - Django admin — inlines on the `Plan` change page, plus a
+      "Run Stage 1 rule checks" bulk action.
+    - End-user CRUD at `/plans/` (`plans/views.py`, `plans/urls.py`,
+      `templates/plans/`) — owner-scoped (`LoginRequiredMixin` + queries
+      filtered to `request.user`'s projects) create/edit/delete for
+      projects, plans, rooms, and stairs, get-or-create edit pages for the
+      one-to-one Garage/InsulationSchedule, and a "Run Rule Checks" button
+      on the plan detail page that shows findings inline.
+
+    A first cut of the concept doc's "Designer Dashboard" Plan Health idea:
+    `Plan.checks_run_at` (set by `run_all_checks`) plus `violation_count`/
+    `warning_count`/`health_status` properties (`not_checked`/`violations`/
+    `warnings`/`clean`) — a rough qualitative signal, not a scored/weighted
+    metric. Shown as a badge on both the plan detail header and each plan's
+    row on the project detail page.
+
+    Stage 2 first slice: `Plan.drawing_file` (PDF-only, validated by
+    extension) plus `extracted_text`/`extracted_tables`/`text_extracted_at`.
+    `plans/drawing_extraction.py`'s `extract_drawing_text(plan)` uses
+    `pdfplumber` to pull embedded text/tables out of the uploaded PDF and
+    persist them — it does **not** recognize walls, doors, rooms, or any
+    other geometry, and scanned/rasterized PDFs with no embedded text will
+    yield little or nothing (that needs OCR, still out of scope). An
+    "Extract Text" button on the plan detail page (`plans:plan-extract-text`)
+    triggers it and shows the raw text/tables read-only next to the
+    checklist; nothing is auto-filled from it.
+
+    Geometry recognition, first slice: `plans/geometry_recognition.py`'s
+    `recognize_rooms(plan, page_number=1)` renders one page of the drawing
+    to an image (`pypdfium2`) and sends it to Claude's vision API
+    (`claude-opus-4-8`, structured JSON output) asking it to identify room
+    labels and approximate bounding boxes. Real multi-sheet residential
+    plan sets almost never have the floor plan on page 1 (it's usually a
+    cover sheet, then site/foundation plans first) — the plan detail page
+    has a page-number field next to the "Recognize Rooms" button so the
+    user picks the sheet. Results are merged into `Plan.recognized_rooms`
+    per page (each room dict carries a `page` key; re-running a page
+    replaces only that page's entries), with `rooms_recognized_at` as the
+    last-run timestamp. This is an LLM's visual interpretation, **not**
+    precise CAD geometry — rooms can be missed, mislabeled, or placed
+    approximately; it does not attempt walls, doors, windows, stairs,
+    beams, foundations, or roof framing. Requires `ANTHROPIC_API_KEY` in
+    `.env`, and **each click bills a paid API call** — the button is
+    labeled accordingly. This machine's outbound HTTPS goes through a
+    TLS-inspecting local proxy, which broke the Anthropic SDK's requests
+    with a connection error until `truststore.inject_into_ssl()` was added
+    (module-level in `geometry_recognition.py`) to use the OS's native
+    certificate store instead of the bundled one — harmless if no such
+    proxy is present. Tests mock the Anthropic client
+    (`plans/tests/test_geometry_recognition.py`) rather than calling the
+    real API; verified once against a real user-uploaded plan (Plan #6),
+    which correctly returned zero rooms on the cover sheet (page 1) and 11
+    correctly-labeled rooms on the actual first-floor plan (page 3).
+
+    Zero-input variant: `find_floor_plan_pages(pdf_path)` locates likely
+    floor-plan sheets for free (no vision call) by searching each page's
+    text layer for a title-block line containing both "floor plan" and
+    "scale" (e.g. "FIRST FLOOR PLAN - SCALE: 1/4\" = 1'-0\"") — requiring
+    both on the same line specifically excludes a cover sheet's sheet
+    index (e.g. "A-2 FIRST FLOOR PLAN" with no scale), which would
+    otherwise false-positive and waste a vision call recognizing a cover
+    sheet. `recognize_all_floor_plan_pages(plan)` runs this, then calls
+    `recognize_rooms` on every page found, merging all results. The "Auto-
+    Detect Floor Plans" button on the plan detail page needs no page
+    number — bills one API call per floor-plan page found. Verified against
+    the same real plan: correctly found only pages 3 and 4 (not the cover
+    sheet's index), recognizing 11 rooms on the first floor and 17 on the
+    second (bedrooms, baths, closets, laundry, etc.) with zero manual input
+    beyond clicking the button.
+
+    Bridge from recognized rooms to the Stage 1 checklist: each recognized
+    room on the plan detail page has an "+ Add as Room" link to
+    `plans:room-create` with `label`/`room_type` query params;
+    `geometry_recognition.guess_room_type(label)` is a keyword heuristic
+    (e.g. "Bedroom 3" -> bedroom, "Two Car Garage" -> garage, unmatched ->
+    `other`) that pre-fills the room type, and `RoomCreateView.get_initial()`
+    reads both params (validating `room_type` against `Room.RoomType.values`
+    before trusting it). Only name + room type are pre-filled — ceiling
+    height, doors, alarms, etc. still require manual entry since vision
+    recognition doesn't extract those.
+
+    Stage 4 first slice — visual findings overlay: `plans/plan_visualization.py`'s
+    `render_annotated_page(plan, page_number)` re-renders a recognized page
+    (reuses `geometry_recognition.render_page_png`, now unprefixed since
+    it's shared across modules) and draws a color-coded box + label around
+    each room recognized on that page — no extra AI call, pure PIL drawing
+    over existing data. Color comes from `_room_status_color`, which
+    matches a recognized room's label to a checklist `Room` by exact
+    case-insensitive name and looks at that Room's `Finding`s: red
+    (violation) / yellow (warning) / green (no findings) / gray (no
+    matching checklist Room yet — most rooms, until bridged via "+ Add as
+    Room"). Served on demand (not stored) via `plans:plan-annotated-image`
+    (`?page=N`, returns `image/png`); "View Page N Annotated" links appear
+    under the recognized-rooms table with a color legend. Matching is by
+    name only, not a stored FK — renaming either side after bridging
+    breaks the match silently (shows gray instead of erroring). Verified
+    against the real plan's page 3: gray boxes correctly drawn around
+    Kitchen, Lav, Hall, and Pantry matching their actual drawn boundaries.
+- **Settings** live in `config/Settings/` split into `base.py`, `dev.py`,
+  `prod.py`; `DJANGO_SETTINGS_MODULE` defaults to `config.Settings.dev` for
+  tests (see `pyproject.toml`).
+- **Auth**: standard Django auth + registration templates (login, password
+  reset flow) are present; `AXES_FAILURE_LIMIT = 5` with a 1-hour cooloff.
+- Secrets/config are loaded from `.env` via `python-dotenv`; `SECRET_KEY`,
+  `DB_NAME`, `DB_USER`, `DB_PASSWORD` are required env vars with no defaults.
+
+## Working Conventions
+
+- Lint/format with `ruff` (line length 88, target py313); first-party import
+  groups are `core`, `users`, and `plans` (see `pyproject.toml`).
+- Tests run with `pytest` (`pytest-django`), settings module
+  `config.Settings.dev`. Test files: `test_*.py` / `*_test.py` (see
+  `plans/tests/test_rules.py` for the rule-engine test style/fixtures).
+- When adding a new Django app for roadmap work, register it in
+  `INSTALLED_APPS` in `config/Settings/base.py` and add it to the ruff
+  `known-first-party` list.
+- Keep jurisdiction-specific code logic (starting with Massachusetts,
+  per the Recommendation above) isolated from the generic rule-checking
+  engine so additional jurisdictions can be added later without a rewrite.
+
+## Updating This File
+
+This file should evolve as the project moves through the roadmap stages —
+update "Current State" whenever a new stage's functionality lands, and
+keep the roadmap section in sync if scope changes.

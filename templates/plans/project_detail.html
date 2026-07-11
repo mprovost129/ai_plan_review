@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ project.name }}{% endblock %}
+
+{% block content %}
+<p><a href="{% url 'plans:project-list' %}">&larr; My Projects</a></p>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <h1>{{ project.name }}</h1>
+        {% if project.address %}<p class="text-muted mb-0">{{ project.address }}</p>{% endif %}
+    </div>
+    <div>
+        <a class="btn btn-outline-secondary" href="{% url 'plans:project-update' project.pk %}">Edit</a>
+        <a class="btn btn-outline-danger" href="{% url 'plans:project-delete' project.pk %}">Delete</a>
+        <a class="btn btn-primary" href="{% url 'plans:plan-create' project.pk %}">New Plan</a>
+    </div>
+</div>
+
+{% if project.plans.all %}
+<div class="list-group">
+    {% for plan in project.plans.all %}
+    <a class="list-group-item list-group-item-action" href="{% url 'plans:plan-detail' plan.pk %}">
+        <div class="d-flex justify-content-between align-items-center">
+            <span>{{ plan.label }}</span>
+            <span>
+                {% if plan.health_status == 'not_checked' %}
+                <span class="badge text-bg-secondary">Not yet checked</span>
+                {% elif plan.health_status == 'violations' %}
+                <span class="badge text-bg-danger">{{ plan.violation_count }} violation{{ plan.violation_count|pluralize }}</span>
+                {% elif plan.health_status == 'warnings' %}
+                <span class="badge text-bg-warning">{{ plan.warning_count }} warning{{ plan.warning_count|pluralize }}</span>
+                {% else %}
+                <span class="badge text-bg-success">Looks good</span>
+                {% endif %}
+                <small class="text-muted">{{ plan.get_jurisdiction_display }}</small>
+            </span>
+        </div>
+    </a>
+    {% endfor %}
+</div>
+{% else %}
+<p class="text-muted">No plan revisions yet.</p>
+{% endif %}
+{% endblock %}
