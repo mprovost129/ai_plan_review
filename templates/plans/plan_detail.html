@@ -115,7 +115,7 @@
 {% if plan.drawing_file and not plan.text_extracted_at %}
 <p class="text-muted">Not extracted yet &mdash; click "Extract Text" above.</p>
 {% endif %}
-{% if recognized_rooms or plan.recognized_openings %}
+{% if recognized_rooms or plan.recognized_openings or recognized_alarms %}
 {% if recognized_rooms %}
 <details class="mb-2" open>
     <summary>Recognized rooms ({{ recognized_rooms|length }})</summary>
@@ -124,8 +124,23 @@
         vision, last run {{ plan.rooms_recognized_at }}) &mdash; approximate
         boundaries only, not precise CAD geometry. Rooms may be missed,
         mislabeled, or placed inaccurately. Verify against the actual
-        drawing before relying on this.
+        drawing before relying on this. Door/window dimensions shown below
+        are guessed from a nearby recognized opening's label matching a
+        standard size-tag format (e.g. "3068") &mdash; verify before trusting.
+        A matched door's egress role (primary/secondary) is also an AI
+        guess &mdash; usually the front door for primary &mdash; and gets
+        pre-filled the same way; if it's wrong for a room, change it on
+        that room's "Edit" page after adding it. A smoke/CO alarm symbol
+        drawn inside a room pre-fills that presence flag too &mdash; not
+        the alarm type (photoelectric vs. ionization), which is never
+        shown on a floor plan symbol.
     </p>
+    <form method="post" action="{% url 'plans:plan-add-all-recognized-rooms' plan.pk %}" class="mb-2">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-sm btn-outline-primary">
+            + Add All Recognized Rooms
+        </button>
+    </form>
     <table class="table table-sm table-bordered">
         <thead>
             <tr>
@@ -133,6 +148,8 @@
                 <th>Label</th>
                 <th>Bounding box (normalized 0&ndash;1)</th>
                 <th>Confidence</th>
+                <th>Matched door/window</th>
+                <th>Matched alarm(s)</th>
                 <th></th>
             </tr>
         </thead>
@@ -146,9 +163,22 @@
                     y: {{ room.bounding_box.y_min }}&ndash;{{ room.bounding_box.y_max }}
                 </td>
                 <td>{{ room.confidence }}</td>
+                <td class="text-muted">
+                    {% if room.matched_door_width_in %}
+                    door {{ room.matched_door_width_in }}"&times;{{ room.matched_door_height_in }}"
+                    {% if room.matched_door_role_display %}<span class="badge text-bg-light border">{{ room.matched_door_role_display }}?</span>{% endif %}
+                    {% endif %}
+                    {% if room.matched_window_width_in %}window {{ room.matched_window_width_in }}"&times;{{ room.matched_window_height_in }}"{% endif %}
+                    {% if not room.matched_door_width_in and not room.matched_window_width_in %}&mdash;{% endif %}
+                </td>
+                <td class="text-muted">
+                    {% if room.matched_has_smoke_detector %}<span class="badge text-bg-light border">smoke?</span>{% endif %}
+                    {% if room.matched_has_co_alarm %}<span class="badge text-bg-light border">CO?</span>{% endif %}
+                    {% if not room.matched_has_smoke_detector and not room.matched_has_co_alarm %}&mdash;{% endif %}
+                </td>
                 <td class="text-end">
                     <a class="btn btn-sm btn-outline-secondary"
-                       href="{% url 'plans:room-create' plan.pk %}?label={{ room.label|urlencode }}&room_type={{ room.guessed_room_type|urlencode }}">
+                       href="{% url 'plans:room-create' plan.pk %}?label={{ room.label|urlencode }}&room_type={{ room.guessed_room_type|urlencode }}{% if room.matched_door_width_in %}&door_width_in={{ room.matched_door_width_in }}&door_height_in={{ room.matched_door_height_in }}{% endif %}{% if room.matched_door_role %}&door_role={{ room.matched_door_role|urlencode }}{% endif %}{% if room.matched_window_width_in %}&egress_window_width_in={{ room.matched_window_width_in }}&egress_window_height_in={{ room.matched_window_height_in }}{% endif %}{% if room.matched_has_smoke_detector %}&has_smoke_detector=1{% endif %}{% if room.matched_has_co_alarm %}&has_co_alarm=1{% endif %}">
                         + Add as Room
                     </a>
                 </td>
@@ -158,14 +188,60 @@
     </table>
 </details>
 {% endif %}
-{% if plan.recognized_openings %}
+{% if recognized_openings %}
 <details class="mb-2">
-    <summary>Recognized doors &amp; windows ({{ plan.recognized_openings|length }})</summary>
+    <summary>Recognized doors &amp; windows ({{ recognized_openings|length }})</summary>
     <p class="text-muted small mb-2">
         Same AI visual interpretation as the rooms above &mdash; presence
         and approximate location only. Labels are whatever tag/size text
-        was legible on the drawing (often blank); dimensions are not
-        estimated.
+        was legible on the drawing (often blank). "Parsed size" is a
+        deterministic read of a label matching the standard door/window
+        size-tag format (e.g. "3068") &mdash; not an AI estimate, but still
+        verify it against the drawing. "Guessed role" (doors only) is the
+        AI's best guess at primary/secondary egress vs. interior, based on
+        cues like a front porch or street-facing position &mdash; usually
+        right for the front door, but a guess to confirm, not a fact.
+    </p>
+    <table class="table table-sm table-bordered">
+        <thead>
+            <tr>
+                <th>Page</th>
+                <th>Type</th>
+                <th>Label</th>
+                <th>Parsed size</th>
+                <th>Guessed role</th>
+                <th>Bounding box (normalized 0&ndash;1)</th>
+                <th>Confidence</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for opening in recognized_openings %}
+            <tr>
+                <td>{{ opening.page }}</td>
+                <td>{{ opening.element_type|title }}</td>
+                <td>{{ opening.label|default:"—" }}</td>
+                <td class="text-muted">{{ opening.parsed_size|default:"—" }}</td>
+                <td class="text-muted">{{ opening.guessed_role_display|default:"—" }}</td>
+                <td class="text-muted">
+                    x: {{ opening.bounding_box.x_min }}&ndash;{{ opening.bounding_box.x_max }},
+                    y: {{ opening.bounding_box.y_min }}&ndash;{{ opening.bounding_box.y_max }}
+                </td>
+                <td>{{ opening.confidence }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</details>
+{% endif %}
+{% if recognized_alarms %}
+<details class="mb-2">
+    <summary>Recognized smoke/CO alarms ({{ recognized_alarms|length }})</summary>
+    <p class="text-muted small mb-2">
+        Same AI visual interpretation as above &mdash; presence and
+        approximate location of an alarm symbol only. "Type" is a visual
+        guess (smoke / CO / combo / unknown) from the symbol shape/label;
+        it never implies photoelectric vs. ionization, which isn't shown on
+        a floor plan.
     </p>
     <table class="table table-sm table-bordered">
         <thead>
@@ -178,16 +254,16 @@
             </tr>
         </thead>
         <tbody>
-            {% for opening in plan.recognized_openings %}
+            {% for alarm in recognized_alarms %}
             <tr>
-                <td>{{ opening.page }}</td>
-                <td>{{ opening.element_type|title }}</td>
-                <td>{{ opening.label|default:"—" }}</td>
+                <td>{{ alarm.page }}</td>
+                <td>{{ alarm.alarm_type|default:"unknown"|title }}</td>
+                <td>{{ alarm.label|default:"—" }}</td>
                 <td class="text-muted">
-                    x: {{ opening.bounding_box.x_min }}&ndash;{{ opening.bounding_box.x_max }},
-                    y: {{ opening.bounding_box.y_min }}&ndash;{{ opening.bounding_box.y_max }}
+                    x: {{ alarm.bounding_box.x_min }}&ndash;{{ alarm.bounding_box.x_max }},
+                    y: {{ alarm.bounding_box.y_min }}&ndash;{{ alarm.bounding_box.y_max }}
                 </td>
-                <td>{{ opening.confidence }}</td>
+                <td>{{ alarm.confidence }}</td>
             </tr>
             {% endfor %}
         </tbody>
@@ -292,7 +368,10 @@
         <tr>
             <td>{{ room.name }}</td>
             <td>{{ room.get_room_type_display }}</td>
-            <td>{{ room.ceiling_height_in }}"</td>
+            <td>
+                {% if room.ceiling_height_in %}{{ room.ceiling_height_in }}"
+                {% else %}<span class="text-muted">Not entered</span>{% endif %}
+            </td>
             <td>
                 {% if room.door_role %}
                 <span class="badge text-bg-light border">{{ room.get_door_role_display }}</span>

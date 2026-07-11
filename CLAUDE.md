@@ -255,6 +255,129 @@ today:
     boundaries; after adding door/window recognition, cropped-image
     inspection also confirmed a door and two windows landed on their real
     locations.
+    Hands-free bridge, step 2 — bulk-add + deterministic size-tag parsing:
+    the concept doc's "0 user input" goal surfaced a real gap — the "+ Add
+    as Room" bridge only carried name/room_type, so a recognized plan with
+    a dozen rooms still needed a dozen manual clicks, and door/window
+    dimensions still had to be retyped even though Stage 2 had already
+    boxed and labeled them. Two additions close part of that:
+    `plans/opening_parsing.py`'s `parse_opening_size(label)` deterministically
+    reads the standard architectural door/window size-tag convention (e.g.
+    "3068" -> 3'-0"x6'-8", "DH3050" -> 3'-0"x5'-0") off a recognized
+    opening's `label` — pure string parsing of text already legible on the
+    drawing, no AI call, returns `None` (never guesses) for anything that
+    isn't a clean 4-digit `WWHH` tag. `plans/geometry_matching.py`'s
+    `match_openings_to_room(room, openings)` pairs a recognized room with
+    the first same-page door/window whose bounding box overlaps
+    it — a cheap proxy for "this opening is in this room" using only
+    data Stage 2 already produced; not authoritative (a room with several
+    doors just gets the first list-order match), so it's presented as a
+    hint to verify, not a fact.
+
+    `AddAllRecognizedRoomsView` (`plans:plan-add-all-recognized-rooms`)
+    bulk-creates a checklist `Room` for every recognized room not already
+    matched by case-insensitive name, pre-filling `door_width_in`/
+    `door_height_in` (and, for guessed bedrooms, `egress_window_width_in`/
+    `egress_window_height_in`) from a matched opening's parsed size when
+    available. The single "+ Add as Room" link gained the same query-param
+    prefill (`RoomCreateView.get_initial()` now also reads
+    `door_width_in`/`door_height_in`/`egress_window_width_in`/
+    `egress_window_height_in`, validated as digits before trusting). The
+    "Recognized doors & windows" table gained a "Parsed size" column, and
+    the "Recognized rooms" table gained a "Matched door/window" column,
+    both showing what will get pre-filled.
+
+    This forced `Room.ceiling_height_in` to become nullable
+    (migration `0009_alter_room_ceiling_height_in`) — a 2D floor plan has
+    no vertical dimension, so bulk-add can't supply a ceiling height
+    without fabricating one, and this project's rule against fabricating
+    compliance-relevant numbers applies as much to deterministic code as to
+    AI. `RoomForm.__init__` explicitly re-marks the field `required=True` so
+    the manual single-room form's UX is unchanged — only bulk/hands-free
+    creation can leave it blank. `check_ceiling_heights` (`plans/rules.py`)
+    treats a null height as a new `Finding.Severity.INFO` finding ("not yet
+    entered — could not be determined from a 2D floor plan"), not a
+    violation or warning — INFO was already a defined severity choice but
+    unused until now. INFO deliberately doesn't count toward
+    `violation_count`/`warning_count`/`health_status` or the Designer
+    Dashboard rollup, so a bulk-added room reads as "needs a value," not as
+    a code failure that isn't real. Verified end-to-end against throwaway
+    demo data (not the real plan, since this mutates checklist state): a
+    recognized "Bedroom 3" with an overlapping "2668" door and "DH3050"
+    window bulk-added correctly as 30"x80" door / 36"x60" egress window,
+    ceiling height left blank and surfaced as an INFO finding after running
+    checks, while a "Kitchen" with a blank-label door correctly got no
+    pre-filled dimensions. Primary/secondary egress door *role* is still
+    not inferred (a fuzzier judgment call, deliberately deferred) — a
+    bulk-added plan's egress-door violations only clear once a human tags
+    which room's door is primary/secondary, same as before this change.
+
+    Hands-free bridge, step 3 — guessed egress door role: the previous step
+    left one manual step even after bulk-adding rooms — Massachusetts's dual
+    primary/secondary egress door requirement still needed a human to open
+    each room and set Door Role, since nothing tagged *which* recognized
+    door was which. `geometry_recognition.py`'s vision call now also asks
+    for each door's `guessed_role` (`primary_egress`/`secondary_egress`/
+    `interior`/`unknown`) in the same schema/call as before (no extra API
+    cost) — the prompt tells it the primary is typically the street-facing
+    front door (porch/stoop/walkway cues) and to guess at most one door per
+    sheet as primary. `guess_door_role()` maps that to a `Room.DoorRole`
+    choice ('interior'/'unknown'/anything else -> blank, never guessed).
+    Both `AddAllRecognizedRoomsView` and the single "+ Add as Room" link
+    (via a new `door_role` query param, validated against
+    `Room.DoorRole.values` like `room_type` already was) now pre-fill this
+    alongside the door dimensions from step 2. It's explicitly framed as a
+    guess to confirm, not a fact: the plan detail page's recognized-rooms
+    and recognized-openings tables show a "role?" badge / "Guessed role"
+    column, and correcting a wrong guess is the same one-field edit
+    (a room's Door Role dropdown on its "Edit" page) a human would've used
+    anyway — no bespoke undo UI. No enforcement stops the AI from guessing
+    the same role on two doors on one page; the prompt asks for at most one
+    primary but a human still needs to notice and fix a double-guess.
+    Verified end-to-end (throwaway demo project, not the real plan): a
+    front door tagged "3068" bulk-added as Entry/primary_egress and a back
+    door tagged "2668" bulk-added as Mudroom/secondary_egress correctly
+    cleared both of Massachusetts's egress-door violations after
+    `run_all_checks` with zero manual door-role tagging — the exact gap
+    that motivated this step.
+
+    Hands-free bridge, step 4 — recognized smoke/CO alarm symbols: the same
+    false-violation pattern that motivated step 3 (egress door role) also
+    applied to every bulk-added bedroom's smoke alarm — `has_smoke_detector`
+    defaults to `False`, so `check_smoke_co` always flagged a VIOLATION even
+    when the drawing clearly shows an alarm symbol. The vision call
+    (`geometry_recognition.py`) now also recognizes smoke/CO alarm symbols
+    (same schema/call, no extra cost) with an `alarm_type` guess
+    (`'smoke'`/`'co'`/`'combo'`/`'unknown'`) — never a detector *type* guess
+    (photoelectric vs. ionization isn't shown on a floor plan symbol, so
+    `check_smoke_co`'s existing "not confirmed photoelectric" WARNING still
+    applies after bulk-add). Persisted to a new `Plan.recognized_alarms`
+    field (migration `0010_plan_recognized_alarms`), each entry page-scoped
+    and merged like rooms/openings.
+
+    Matching an alarm to a room needed different geometry than doors/
+    windows: `geometry_matching.match_alarms_to_room()` uses point
+    containment (the alarm's bounding-box center falls inside the room's
+    bounding box) rather than edge overlap, since an alarm symbol is
+    normally drawn well inside a room (ceiling-mounted), not straddling a
+    wall like a door/window. `AddAllRecognizedRoomsView` sets
+    `has_smoke_detector=True` for a `'smoke'`/`'combo'` match and
+    `has_co_alarm=True` for a `'co'`/`'combo'` match on ANY matched room
+    (not just bedrooms) — Massachusetts's CO-alarm check is plan-wide (any
+    room with `has_co_alarm=True` satisfies it), matching where alarms are
+    actually placed (hallways/common areas, not necessarily inside a
+    bedroom). Same treatment as the earlier hands-free steps: the single
+    "+ Add as Room" link gained matching `has_smoke_detector`/`has_co_alarm`
+    query params (`RoomCreateView.get_initial()`, boolean `'1'` check), and
+    the plan detail page shows a "Recognized smoke/CO alarms" table plus a
+    "Matched alarm(s)" column on the recognized-rooms table — flagged as a
+    guess to verify, no different from the door-role/dimension guesses.
+    Verified end-to-end (throwaway demo project): a bulk-added bedroom with
+    an overlapping "SD" symbol correctly cleared its VIOLATION-level missing
+    smoke detector finding (leaving only the honest "not confirmed
+    photoelectric" WARNING), and a hallway's "SD/CO" combo symbol correctly
+    cleared the plan-wide missing-CO-alarm violation too.
+
 - **Settings** live in `config/Settings/` split into `base.py`, `dev.py`,
   `prod.py`; `DJANGO_SETTINGS_MODULE` defaults to `config.Settings.dev` for
   tests (see `pyproject.toml`).

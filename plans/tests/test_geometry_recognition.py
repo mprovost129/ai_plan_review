@@ -7,6 +7,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 
 from plans.geometry_recognition import (
     find_floor_plan_pages,
+    guess_door_role,
     guess_room_type,
     recognize_all_floor_plan_pages,
     recognize_rooms,
@@ -34,6 +35,21 @@ def test_guess_room_type(label, expected):
     assert guess_room_type(label) == expected
 
 
+@pytest.mark.parametrize(
+    'guessed_role,expected',
+    [
+        ('primary_egress', Room.DoorRole.PRIMARY_EGRESS),
+        ('secondary_egress', Room.DoorRole.SECONDARY_EGRESS),
+        ('interior', Room.DoorRole.NOT_EGRESS),
+        ('unknown', Room.DoorRole.NOT_EGRESS),
+        (None, Room.DoorRole.NOT_EGRESS),
+        ('', Room.DoorRole.NOT_EGRESS),
+    ],
+)
+def test_guess_door_role(guessed_role, expected):
+    assert guess_door_role(guessed_role) == expected
+
+
 @pytest.fixture
 def plan(db):
     owner = User.objects.create_user(email='designer@example.com', password='pw')
@@ -43,8 +59,10 @@ def plan(db):
     return plan
 
 
-def _fake_response(rooms, doors=None, windows=None):
-    payload = json.dumps({'rooms': rooms, 'doors': doors or [], 'windows': windows or []})
+def _fake_response(rooms, doors=None, windows=None, alarms=None):
+    payload = json.dumps(
+        {'rooms': rooms, 'doors': doors or [], 'windows': windows or [], 'alarms': alarms or []}
+    )
     return SimpleNamespace(content=[SimpleNamespace(type='text', text=payload)])
 
 
@@ -135,6 +153,71 @@ def test_recognize_rooms_also_persists_doors_and_windows(mock_anthropic_cls, moc
         {**door, 'page': 3, 'element_type': 'door'},
         {**window, 'page': 3, 'element_type': 'window'},
     ]
+
+
+@pytest.mark.django_db
+@patch('plans.geometry_recognition.render_page_png', return_value=b'fake-png-bytes')
+@patch('plans.geometry_recognition.anthropic.Anthropic')
+def test_recognize_rooms_persists_door_guessed_role(mock_anthropic_cls, mock_render, plan):
+    door = {
+        'label': '3068',
+        'bounding_box': {'x_min': 0.1, 'y_min': 0.1, 'x_max': 0.15, 'y_max': 0.2},
+        'confidence': 'high',
+        'guessed_role': 'primary_egress',
+    }
+    mock_client = MagicMock()
+    mock_client.messages.create.return_value = _fake_response([], doors=[door])
+    mock_anthropic_cls.return_value = mock_client
+
+    recognize_rooms(plan, page_number=3)
+
+    plan.refresh_from_db()
+    assert plan.recognized_openings[0]['guessed_role'] == 'primary_egress'
+
+
+@pytest.mark.django_db
+@patch('plans.geometry_recognition.render_page_png', return_value=b'fake-png-bytes')
+@patch('plans.geometry_recognition.anthropic.Anthropic')
+def test_recognize_rooms_also_persists_alarms(mock_anthropic_cls, mock_render, plan):
+    alarm = {
+        'label': 'SD',
+        'bounding_box': {'x_min': 0.2, 'y_min': 0.2, 'x_max': 0.23, 'y_max': 0.23},
+        'confidence': 'high',
+        'alarm_type': 'smoke',
+    }
+    mock_client = MagicMock()
+    mock_client.messages.create.return_value = _fake_response([], alarms=[alarm])
+    mock_anthropic_cls.return_value = mock_client
+
+    recognize_rooms(plan, page_number=3)
+
+    plan.refresh_from_db()
+    assert plan.recognized_alarms == [{**alarm, 'page': 3}]
+
+
+@pytest.mark.django_db
+@patch('plans.geometry_recognition.render_page_png', return_value=b'fake-png-bytes')
+@patch('plans.geometry_recognition.anthropic.Anthropic')
+def test_recognize_rooms_merges_alarms_by_page(mock_anthropic_cls, mock_render, plan):
+    mock_client = MagicMock()
+    mock_anthropic_cls.return_value = mock_client
+
+    page3_alarm = {
+        'label': 'SD', 'bounding_box': {'x_min': 0, 'y_min': 0, 'x_max': 1, 'y_max': 1},
+        'confidence': 'high', 'alarm_type': 'smoke',
+    }
+    page4_alarm = {
+        'label': 'CO', 'bounding_box': {'x_min': 0, 'y_min': 0, 'x_max': 1, 'y_max': 1},
+        'confidence': 'high', 'alarm_type': 'co',
+    }
+    mock_client.messages.create.return_value = _fake_response([], alarms=[page3_alarm])
+    recognize_rooms(plan, page_number=3)
+    mock_client.messages.create.return_value = _fake_response([], alarms=[page4_alarm])
+    recognize_rooms(plan, page_number=4)
+
+    plan.refresh_from_db()
+    by_page = {(a['page'], a['alarm_type']) for a in plan.recognized_alarms}
+    assert by_page == {(3, 'smoke'), (4, 'co')}
 
 
 @pytest.mark.django_db

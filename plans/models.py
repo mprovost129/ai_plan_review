@@ -51,15 +51,18 @@ class Plan(models.Model):
     extracted_tables = models.JSONField(default=list, blank=True)
     text_extracted_at = models.DateTimeField(null=True, blank=True)
 
-    # Stage 2 — geometry recognition: room, door, and window bounding boxes
-    # + labels, via a single Claude vision API call per page (see
-    # plans/geometry_recognition.py). This is an LLM's visual
+    # Stage 2 — geometry recognition: room, door, window, and smoke/CO alarm
+    # symbol bounding boxes + labels, via a single Claude vision API call
+    # per page (see plans/geometry_recognition.py). This is an LLM's visual
     # interpretation, not precise CAD geometry — treat it as a rough aid,
     # not authoritative. recognized_openings holds both doors and windows,
-    # distinguished by each entry's "element_type" key. rooms_recognized_at
-    # covers both fields — they're always populated together, one API call.
+    # distinguished by each entry's "element_type" key. recognized_alarms
+    # holds smoke/CO alarm symbols, each carrying an "alarm_type" key
+    # ('smoke'/'co'/'combo'/'unknown'). rooms_recognized_at covers all
+    # three fields — they're always populated together, one API call.
     recognized_rooms = models.JSONField(default=list, blank=True)
     recognized_openings = models.JSONField(default=list, blank=True)
+    recognized_alarms = models.JSONField(default=list, blank=True)
     rooms_recognized_at = models.DateTimeField(null=True, blank=True)
 
     # Set by rules.run_all_checks() — distinguishes "never checked" from
@@ -179,7 +182,11 @@ class Room(models.Model):
     name = models.CharField(max_length=100, help_text='e.g. "Bedroom 3"')
     room_type = models.CharField(max_length=20, choices=RoomType.choices)
     ceiling_height_in = models.PositiveIntegerField(
-        help_text='Clear ceiling height, in inches'
+        null=True,
+        blank=True,
+        help_text='Clear ceiling height, in inches. Blank means not yet determined — a 2D '
+        'floor plan has no vertical dimension, so this can\'t be auto-filled from Stage 2 '
+        'recognition and needs a section/elevation drawing or a site measurement.',
     )
     door_width_in = models.PositiveIntegerField(
         null=True, blank=True, help_text='Clear door width, in inches'

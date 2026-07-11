@@ -1,16 +1,18 @@
-"""Stage 2 geometry recognition: room, door, and window boundaries + labels.
+"""Stage 2 geometry recognition: room, door, window, and smoke/CO alarm
+symbol boundaries + labels.
 
 Renders one page of the uploaded PDF to an image and sends it to Claude's
-vision API in a single call, asking it to identify rooms, doors, and
-windows with approximate bounding boxes. This is an LLM's visual
-interpretation of the drawing, NOT precise CAD geometry extraction — it can
-miss or mislabel items, or place boundaries only approximately. Treat
-results as a rough aid for a human reviewer, not authoritative geometry.
-Walls, beams, foundations, and roof framing (the rest of the concept doc's
-Stage 2 vision) are not attempted here — nor are precise dimensions for
-doors/windows (their `label` is whatever tag/size text is visibly legible,
-often empty; there's no attempt to read exact width/height off the drawing,
-since that's far less reliable than identifying that an opening exists).
+vision API in a single call, asking it to identify rooms, doors, windows,
+and smoke/CO alarm symbols with approximate bounding boxes. This is an
+LLM's visual interpretation of the drawing, NOT precise CAD geometry
+extraction — it can miss or mislabel items, or place boundaries only
+approximately. Treat results as a rough aid for a human reviewer, not
+authoritative geometry. Walls, beams, foundations, and roof framing (the
+rest of the concept doc's Stage 2 vision) are not attempted here — nor are
+precise dimensions for doors/windows (their `label` is whatever tag/size
+text is visibly legible, often empty; there's no attempt to read exact
+width/height off the drawing, since that's far less reliable than
+identifying that an opening exists).
 
 Multi-sheet residential plan sets rarely put the floor plan on page 1 (it's
 usually a cover sheet, followed by a site/foundation plan). Two ways to
@@ -22,12 +24,21 @@ pick which page(s) to analyze:
   deterministic text search, no extra vision call) and recognizes each one.
 
 Results are merged into `Plan.recognized_rooms` / `Plan.recognized_openings`
-per page (re-running a given page replaces only that page's entries), so a
-plan with several floor levels can be recognized one page at a time without
-losing previously recognized pages.
+/ `Plan.recognized_alarms` per page (re-running a given page replaces only
+that page's entries), so a plan with several floor levels can be recognized
+one page at a time without losing previously recognized pages.
 
 Each vision call is billed against the configured Anthropic API key — one
-call covers rooms, doors, and windows together (not three separate calls).
+call covers rooms, doors, windows, and alarms together (not four separate
+calls).
+
+Each recognized door also carries a `guessed_role` — the same vision call's
+best-effort guess at whether it's the dwelling's primary egress door
+(typically the front door), a secondary egress door, an interior door, or
+unknown (see `_DOOR_ITEM_SCHEMA`). `guess_door_role()` maps this to a
+`Room.DoorRole` choice for pre-filling the checklist. It is a guess to
+confirm or correct via the room's Door Role field, not a determination —
+see `plans/views.py`'s `AddAllRecognizedRoomsView` for where it's applied.
 """
 
 import base64
@@ -91,14 +102,62 @@ _OPENING_ITEM_SCHEMA = {
     'additionalProperties': False,
 }
 
+_DOOR_ITEM_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'label': _OPENING_ITEM_SCHEMA['properties']['label'],
+        'bounding_box': _BOUNDING_BOX_SCHEMA,
+        'confidence': {'type': 'string', 'enum': ['high', 'medium', 'low']},
+        'guessed_role': {
+            'type': 'string',
+            'enum': ['primary_egress', 'secondary_egress', 'interior', 'unknown'],
+            'description': "Best visual guess at this door's role for Massachusetts's "
+            "dual-egress-door requirement. 'primary_egress': the main entrance a visitor "
+            "would use — usually the front door facing the street, often with a porch, "
+            "stoop, or front walkway leading to it. Guess at most ONE door per sheet as "
+            "primary_egress. 'secondary_egress': another exterior door usable for egress "
+            "(back door, side door, slider, garage-to-exterior door) elsewhere in the "
+            "plan. 'interior': a door between two interior rooms, not an exterior door. "
+            "'unknown': can't tell from this view.",
+        },
+    },
+    'required': ['label', 'bounding_box', 'confidence', 'guessed_role'],
+    'additionalProperties': False,
+}
+
+_ALARM_ITEM_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'label': {
+            'type': 'string',
+            'description': 'Any tag text next to the symbol (e.g. "SD", "CO", "SD/CO"), '
+            'or an empty string if unlabeled.',
+        },
+        'bounding_box': _BOUNDING_BOX_SCHEMA,
+        'confidence': {'type': 'string', 'enum': ['high', 'medium', 'low']},
+        'alarm_type': {
+            'type': 'string',
+            'enum': ['smoke', 'co', 'combo', 'unknown'],
+            'description': "The symbol's type: 'smoke' (smoke alarm only), 'co' (carbon "
+            "monoxide alarm only), 'combo' (a combination smoke/CO alarm symbol, often "
+            "labeled \"SD/CO\"), or 'unknown' if the symbol type can't be determined from "
+            "this view. Do not guess a specific brand/model or a detector type (e.g. "
+            "photoelectric vs. ionization) — that's never shown on a floor plan symbol.",
+        },
+    },
+    'required': ['label', 'bounding_box', 'confidence', 'alarm_type'],
+    'additionalProperties': False,
+}
+
 PAGE_ELEMENTS_SCHEMA = {
     'type': 'object',
     'properties': {
         'rooms': {'type': 'array', 'items': _ROOM_ITEM_SCHEMA},
-        'doors': {'type': 'array', 'items': _OPENING_ITEM_SCHEMA},
+        'doors': {'type': 'array', 'items': _DOOR_ITEM_SCHEMA},
         'windows': {'type': 'array', 'items': _OPENING_ITEM_SCHEMA},
+        'alarms': {'type': 'array', 'items': _ALARM_ITEM_SCHEMA},
     },
-    'required': ['rooms', 'doors', 'windows'],
+    'required': ['rooms', 'doors', 'windows', 'alarms'],
     'additionalProperties': False,
 }
 
@@ -109,14 +168,20 @@ PROMPT = (
     'can visually distinguish.\n'
     '2. Each door opening (an approximate box around the door leaf and/or swing arc).\n'
     '3. Each window opening.\n'
+    '4. Each smoke alarm / carbon monoxide alarm symbol (typically a small circle or '
+    'labeled dot placed inside a room, often near a bedroom or hallway ceiling location — '
+    'not on a wall like a door or window).\n'
     'For rooms, give the room name as shown on the drawing. For doors and windows, give '
     'any tag or size text visibly printed next to the opening, or an empty string if '
-    'unlabeled — do not estimate or guess a size. For every item, give an approximate '
-    'bounding box in normalized coordinates from 0.0 to 1.0, where (0,0) is the top-left '
-    'corner of the image and (1,1) is the bottom-right corner. Only include items you can '
-    'actually see in the drawing — do not invent anything not visibly present. If this '
-    'sheet has no floor plan (e.g. a cover sheet, site plan, or detail sheet), return '
-    'empty lists for all three.'
+    'unlabeled — do not estimate or guess a size. For each door, also guess its egress '
+    'role (see schema description) based on visual/architectural cues like a front porch, '
+    'walkway, or street-facing position — this is a best-effort guess for a human to '
+    'confirm or correct, not a certainty. For each alarm symbol, give its type per the '
+    'schema description. For every item, give an approximate bounding box in normalized '
+    'coordinates from 0.0 to 1.0, where (0,0) is the top-left corner of the image and '
+    '(1,1) is the bottom-right corner. Only include items you can actually see in the '
+    'drawing — do not invent anything not visibly present. If this sheet has no floor plan '
+    '(e.g. a cover sheet, site plan, or detail sheet), return empty lists for all four.'
 )
 
 MODEL = 'claude-opus-4-8'
@@ -139,12 +204,13 @@ def _merge_by_page(existing_items, new_items, page_number):
 
 
 def recognize_rooms(plan, page_number=1):
-    """Recognize rooms, doors, and windows on page `page_number` (1-indexed)
-    of `plan.drawing_file` in a single vision call. Merges results into the
-    plan's recognized rooms/openings (replacing any prior results for that
-    same page) and returns the list of rooms recognized on this page — the
-    door/window results are persisted alongside and available afterward via
-    `plan.recognized_openings`."""
+    """Recognize rooms, doors, windows, and smoke/CO alarm symbols on page
+    `page_number` (1-indexed) of `plan.drawing_file` in a single vision
+    call. Merges results into the plan's recognized rooms/openings/alarms
+    (replacing any prior results for that same page) and returns the list
+    of rooms recognized on this page — the door/window/alarm results are
+    persisted alongside and available afterward via
+    `plan.recognized_openings` / `plan.recognized_alarms`."""
     if not plan.drawing_file:
         raise ValueError('This plan has no drawing file uploaded.')
 
@@ -187,10 +253,19 @@ def recognize_rooms(plan, page_number=1):
     for window in data['windows']:
         openings.append({**window, 'page': page_number, 'element_type': 'window'})
 
+    alarms = data['alarms']
+    for alarm in alarms:
+        alarm['page'] = page_number
+
     plan.recognized_rooms = _merge_by_page(plan.recognized_rooms, rooms, page_number)
     plan.recognized_openings = _merge_by_page(plan.recognized_openings, openings, page_number)
+    plan.recognized_alarms = _merge_by_page(plan.recognized_alarms, alarms, page_number)
     plan.rooms_recognized_at = timezone.now()
-    plan.save(update_fields=['recognized_rooms', 'recognized_openings', 'rooms_recognized_at'])
+    plan.save(
+        update_fields=[
+            'recognized_rooms', 'recognized_openings', 'recognized_alarms', 'rooms_recognized_at',
+        ]
+    )
     return rooms
 
 
@@ -262,3 +337,27 @@ def guess_room_type(label):
         if any(keyword in lowered for keyword in keywords):
             return room_type
     return Room.RoomType.OTHER
+
+
+_DOOR_ROLE_MAP = {
+    'primary_egress': Room.DoorRole.PRIMARY_EGRESS,
+    'secondary_egress': Room.DoorRole.SECONDARY_EGRESS,
+}
+
+
+def guess_door_role(guessed_role):
+    """Map a recognized door's AI-guessed `guessed_role`
+    ('primary_egress'/'secondary_egress'/'interior'/'unknown', or missing
+    on older recognized data) to a Room.DoorRole choice. 'interior',
+    'unknown', and anything unrecognized map to Room.DoorRole.NOT_EGRESS
+    (blank) — this is a visual guess for a human to confirm or correct via
+    the room's Door Role field, not a determination."""
+    return _DOOR_ROLE_MAP.get(guessed_role, Room.DoorRole.NOT_EGRESS)
+
+
+GUESSED_DOOR_ROLE_DISPLAY = {
+    'primary_egress': 'Primary egress?',
+    'secondary_egress': 'Secondary egress?',
+    'interior': 'Interior',
+    'unknown': 'Unknown',
+}

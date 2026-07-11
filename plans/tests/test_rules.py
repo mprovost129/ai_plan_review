@@ -142,6 +142,32 @@ def test_low_ceiling_flagged(plan):
 
 
 @pytest.mark.django_db
+def test_null_ceiling_height_is_info_not_violation(plan):
+    Room.objects.create(
+        plan=plan, name='Living Room', room_type=Room.RoomType.LIVING, ceiling_height_in=None
+    )
+
+    findings = run_all_checks(plan)
+
+    ceiling_findings = [f for f in findings if f.category == Finding.Category.CEILING_HEIGHT]
+    assert len(ceiling_findings) == 1
+    assert ceiling_findings[0].severity == Finding.Severity.INFO
+    assert 'not yet entered' in ceiling_findings[0].message
+    assert ceiling_findings[0].suggested_fix
+
+
+@pytest.mark.django_db
+def test_null_ceiling_height_skipped_for_non_habitable_room_types(plan):
+    Room.objects.create(
+        plan=plan, name='Garage', room_type=Room.RoomType.GARAGE, ceiling_height_in=None
+    )
+
+    findings = run_all_checks(plan)
+
+    assert Finding.Category.CEILING_HEIGHT not in _category_set(findings)
+
+
+@pytest.mark.django_db
 def test_stair_geometry_violations(plan):
     Stair.objects.create(
         plan=plan,

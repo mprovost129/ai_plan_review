@@ -35,6 +35,11 @@ urlpatterns = [
         views.PlanAnnotatedImageView.as_view(),
         name='plan-annotated-image',
     ),
+    path(
+        'plan/<int:pk>/add-all-recognized-rooms/',
+        views.AddAllRecognizedRoomsView.as_view(),
+        name='plan-add-all-recognized-rooms',
+    ),
     path('plan/<int:plan_pk>/rooms/new/', views.RoomCreateView.as_view(), name='room-create'),
     path('room/<int:pk>/edit/', views.RoomUpdateView.as_view(), name='room-update'),
     path('room/<int:pk>/delete/', views.RoomDeleteView.as_view(), name='room-delete'),

@@ -35,6 +35,14 @@ class RoomForm(forms.ModelForm):
             'egress_window_sill_height_in',
         ]
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The model field is nullable so hands-free bulk room creation (which
+        # can't know ceiling height from a 2D floor plan) can leave it blank —
+        # but a human filling in the checklist by hand should still be
+        # required to enter it.
+        self.fields['ceiling_height_in'].required = True
+
 
 class StairForm(forms.ModelForm):
     class Meta:

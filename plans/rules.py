@@ -48,6 +48,14 @@ Per-category verification notes (see also each check function and its
   which adopts NFPA 70 (NEC) rather than the IRC electrical chapters.
   Citations now point at NEC 210.8.
 
+Hands-free room creation: `Room.ceiling_height_in` is nullable (the manual
+checklist form still requires it — see `RoomForm.__init__`) so bulk-adding
+rooms from Stage 2 recognition doesn't have to fabricate a value a 2D floor
+plan can't show. `check_ceiling_heights` reports a null height as an INFO
+finding rather than a violation, since "not yet entered" isn't the same
+claim as "measured and non-compliant" — INFO findings don't count toward
+`violation_count`/`warning_count` or the Designer Dashboard rollup.
+
 Stage 5 first slice — suggested fixes: every finding carries a
 `suggested_fix`, a practical, mechanical restatement of the specific
 numbers the check already computed (e.g. "raise the ceiling to at least
@@ -151,6 +159,24 @@ def check_ceiling_heights(plan):
         elif room.room_type in HABITABLE_ROOM_TYPES:
             minimum = MIN_HABITABLE_CEILING_HEIGHT_IN
         else:
+            continue
+        if room.ceiling_height_in is None:
+            # Not an assumed violation — a 2D floor plan has no vertical
+            # dimension, so hands-free room creation can't fill this in.
+            # INFO (not WARNING/VIOLATION) so it doesn't count toward
+            # violation_count/warning_count or the dashboard rollup.
+            findings.append(
+                _finding(
+                    Finding.Category.CEILING_HEIGHT,
+                    Finding.Severity.INFO,
+                    f'{room.name} ceiling height not yet entered — could not be '
+                    f'determined from a 2D floor plan.',
+                    'IRC R305.1 (MA 780 CMR 51 — no MA amendment)',
+                    f'Confirm {room.name}\'s ceiling height from a section/elevation '
+                    f'drawing or site measurement (needs {minimum}" minimum) and enter it.',
+                    room=room,
+                )
+            )
             continue
         if room.ceiling_height_in < minimum:
             findings.append(
