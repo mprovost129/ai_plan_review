@@ -43,8 +43,8 @@ def plan(db):
     return plan
 
 
-def _fake_response(rooms):
-    payload = json.dumps({'rooms': rooms})
+def _fake_response(rooms, doors=None, windows=None):
+    payload = json.dumps({'rooms': rooms, 'doors': doors or [], 'windows': windows or []})
     return SimpleNamespace(content=[SimpleNamespace(type='text', text=payload)])
 
 
@@ -108,6 +108,56 @@ def test_recognize_rooms_merges_by_page(mock_anthropic_cls, mock_render, plan):
     plan.refresh_from_db()
     labels_by_page = {(r['page'], r['label']) for r in plan.recognized_rooms}
     assert labels_by_page == {(3, 'Kitchen (revised)'), (4, 'Bedroom 1')}
+
+
+@pytest.mark.django_db
+@patch('plans.geometry_recognition.render_page_png', return_value=b'fake-png-bytes')
+@patch('plans.geometry_recognition.anthropic.Anthropic')
+def test_recognize_rooms_also_persists_doors_and_windows(mock_anthropic_cls, mock_render, plan):
+    door = {
+        'label': '3068',
+        'bounding_box': {'x_min': 0.1, 'y_min': 0.1, 'x_max': 0.15, 'y_max': 0.2},
+        'confidence': 'high',
+    }
+    window = {
+        'label': '',
+        'bounding_box': {'x_min': 0.5, 'y_min': 0.05, 'x_max': 0.6, 'y_max': 0.08},
+        'confidence': 'medium',
+    }
+    mock_client = MagicMock()
+    mock_client.messages.create.return_value = _fake_response([], doors=[door], windows=[window])
+    mock_anthropic_cls.return_value = mock_client
+
+    recognize_rooms(plan, page_number=3)
+
+    plan.refresh_from_db()
+    assert plan.recognized_openings == [
+        {**door, 'page': 3, 'element_type': 'door'},
+        {**window, 'page': 3, 'element_type': 'window'},
+    ]
+
+
+@pytest.mark.django_db
+@patch('plans.geometry_recognition.render_page_png', return_value=b'fake-png-bytes')
+@patch('plans.geometry_recognition.anthropic.Anthropic')
+def test_recognize_rooms_merges_openings_by_page(mock_anthropic_cls, mock_render, plan):
+    mock_client = MagicMock()
+    mock_anthropic_cls.return_value = mock_client
+
+    page3_door = {
+        'label': 'A', 'bounding_box': {'x_min': 0, 'y_min': 0, 'x_max': 1, 'y_max': 1}, 'confidence': 'high'
+    }
+    page4_window = {
+        'label': 'B', 'bounding_box': {'x_min': 0, 'y_min': 0, 'x_max': 1, 'y_max': 1}, 'confidence': 'high'
+    }
+    mock_client.messages.create.return_value = _fake_response([], doors=[page3_door])
+    recognize_rooms(plan, page_number=3)
+    mock_client.messages.create.return_value = _fake_response([], windows=[page4_window])
+    recognize_rooms(plan, page_number=4)
+
+    plan.refresh_from_db()
+    by_page = {(o['page'], o['element_type'], o['label']) for o in plan.recognized_openings}
+    assert by_page == {(3, 'door', 'A'), (4, 'window', 'B')}
 
 
 def _mock_pages(*texts):

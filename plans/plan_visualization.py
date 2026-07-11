@@ -13,6 +13,11 @@ foreign key to a Room (the "+ Add as Room" bridge sets the Room's name to
 the recognized label, but a designer can rename either side afterward,
 which would break the match). Only rooms recognized by Stage 2 get a box —
 this does not attempt to outline walls or unrecognized spaces.
+
+Recognized doors and windows (`Plan.recognized_openings`) are also drawn,
+in a fixed color by type (not finding-status-based — openings aren't linked
+to a checklist entry the way rooms are) with a thinner outline than rooms,
+so the two element kinds are visually distinct at a glance.
 """
 
 import io
@@ -26,8 +31,11 @@ COLOR_VIOLATION = (220, 53, 69)  # Bootstrap "danger"
 COLOR_WARNING = (255, 193, 7)  # Bootstrap "warning"
 COLOR_CLEAN = (25, 135, 84)  # Bootstrap "success"
 COLOR_UNLINKED = (108, 117, 125)  # Bootstrap "secondary"
+COLOR_DOOR = (13, 110, 253)  # Bootstrap "primary"
+COLOR_WINDOW = (13, 202, 240)  # Bootstrap "info"
 
-BOX_WIDTH = 4
+ROOM_BOX_WIDTH = 4
+OPENING_BOX_WIDTH = 2
 
 
 def _room_status_color(plan, label):
@@ -48,8 +56,8 @@ def _room_status_color(plan, label):
 
 def render_annotated_page(plan, page_number):
     """Render `page_number` of `plan.drawing_file` with a color-coded
-    bounding box for each room recognized on that page. Returns PNG
-    bytes."""
+    bounding box for each room recognized on that page, plus thinner boxes
+    for recognized doors/windows. Returns PNG bytes."""
     if not plan.drawing_file:
         raise ValueError('This plan has no drawing file uploaded.')
 
@@ -64,8 +72,18 @@ def render_annotated_page(plan, page_number):
         x_min, y_min = box['x_min'] * width, box['y_min'] * height
         x_max, y_max = box['x_max'] * width, box['y_max'] * height
         color = _room_status_color(plan, room['label'])
-        draw.rectangle([x_min, y_min, x_max, y_max], outline=color, width=BOX_WIDTH)
-        draw.text((x_min + BOX_WIDTH, max(y_min - 14, 0)), room['label'], fill=color)
+        draw.rectangle([x_min, y_min, x_max, y_max], outline=color, width=ROOM_BOX_WIDTH)
+        draw.text((x_min + ROOM_BOX_WIDTH, max(y_min - 14, 0)), room['label'], fill=color)
+
+    openings_on_page = [o for o in plan.recognized_openings if o.get('page') == page_number]
+    for opening in openings_on_page:
+        box = opening['bounding_box']
+        x_min, y_min = box['x_min'] * width, box['y_min'] * height
+        x_max, y_max = box['x_max'] * width, box['y_max'] * height
+        color = COLOR_DOOR if opening.get('element_type') == 'door' else COLOR_WINDOW
+        draw.rectangle([x_min, y_min, x_max, y_max], outline=color, width=OPENING_BOX_WIDTH)
+        if opening.get('label'):
+            draw.text((x_min + OPENING_BOX_WIDTH, max(y_min - 12, 0)), opening['label'], fill=color)
 
     buffer = io.BytesIO()
     image.save(buffer, format='PNG')

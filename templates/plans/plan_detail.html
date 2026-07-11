@@ -28,6 +28,33 @@
     </div>
 </div>
 
+{% with dashboard=plan.dashboard_status %}
+<div class="row row-cols-2 row-cols-md-4 g-2 mb-3">
+    {% for group_name, info in dashboard.items %}
+    <div class="col">
+        <div class="border rounded p-2 text-center h-100
+            {% if info.status == 'violations' %}bg-danger-subtle border-danger-subtle
+            {% elif info.status == 'warnings' %}bg-warning-subtle border-warning-subtle
+            {% elif info.status == 'clean' %}bg-success-subtle border-success-subtle
+            {% else %}bg-light{% endif %}">
+            <div class="fw-semibold">{{ group_name }}</div>
+            {% if info.status == 'not_applicable' %}
+            <div class="small text-muted">No Stage 1 rules yet</div>
+            {% elif info.status == 'not_checked' %}
+            <div class="small text-muted">Not yet checked</div>
+            {% elif info.status == 'violations' %}
+            <div class="small text-danger-emphasis">{{ info.violation_count }} violation{{ info.violation_count|pluralize }}</div>
+            {% elif info.status == 'warnings' %}
+            <div class="small text-warning-emphasis">{{ info.warning_count }} warning{{ info.warning_count|pluralize }}</div>
+            {% else %}
+            <div class="small text-success-emphasis">Looks good</div>
+            {% endif %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endwith %}
+
 <div class="d-flex justify-content-between align-items-center mt-2 mb-2">
     <h2 class="h4 mb-0">Drawing</h2>
     {% if plan.drawing_file %}
@@ -88,6 +115,7 @@
 {% if plan.drawing_file and not plan.text_extracted_at %}
 <p class="text-muted">Not extracted yet &mdash; click "Extract Text" above.</p>
 {% endif %}
+{% if recognized_rooms or plan.recognized_openings %}
 {% if recognized_rooms %}
 <details class="mb-2" open>
     <summary>Recognized rooms ({{ recognized_rooms|length }})</summary>
@@ -129,16 +157,55 @@
         </tbody>
     </table>
 </details>
+{% endif %}
+{% if plan.recognized_openings %}
+<details class="mb-2">
+    <summary>Recognized doors &amp; windows ({{ plan.recognized_openings|length }})</summary>
+    <p class="text-muted small mb-2">
+        Same AI visual interpretation as the rooms above &mdash; presence
+        and approximate location only. Labels are whatever tag/size text
+        was legible on the drawing (often blank); dimensions are not
+        estimated.
+    </p>
+    <table class="table table-sm table-bordered">
+        <thead>
+            <tr>
+                <th>Page</th>
+                <th>Type</th>
+                <th>Label</th>
+                <th>Bounding box (normalized 0&ndash;1)</th>
+                <th>Confidence</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for opening in plan.recognized_openings %}
+            <tr>
+                <td>{{ opening.page }}</td>
+                <td>{{ opening.element_type|title }}</td>
+                <td>{{ opening.label|default:"—" }}</td>
+                <td class="text-muted">
+                    x: {{ opening.bounding_box.x_min }}&ndash;{{ opening.bounding_box.x_max }},
+                    y: {{ opening.bounding_box.y_min }}&ndash;{{ opening.bounding_box.y_max }}
+                </td>
+                <td>{{ opening.confidence }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</details>
+{% endif %}
 <div class="mb-2">
     <p class="text-muted small mb-1">
         View a recognized page with rooms outlined and color-coded by
-        Stage 1 finding status:
+        Stage 1 finding status, plus doors/windows in a fixed color:
         <span class="badge" style="background-color:#dc3545;">violation</span>
         <span class="badge" style="background-color:#ffc107; color:#000;">warning</span>
         <span class="badge" style="background-color:#198754;">no findings</span>
         <span class="badge" style="background-color:#6c757d;">not yet added to checklist</span>
+        <span class="badge" style="background-color:#0d6efd;">door</span>
+        <span class="badge" style="background-color:#0dcaf0; color:#000;">window</span>
     </p>
-    {% for page_number in recognized_room_pages %}
+    {% for page_number in recognized_pages %}
     <a class="btn btn-sm btn-outline-secondary"
        href="{% url 'plans:plan-annotated-image' plan.pk %}?page={{ page_number }}" target="_blank">
         View Page {{ page_number }} Annotated

@@ -101,7 +101,10 @@ class PlanDetailView(LoginRequiredMixin, DetailView):
             {**room, 'guessed_room_type': guess_room_type(room['label'])}
             for room in self.object.recognized_rooms
         ]
-        ctx['recognized_room_pages'] = sorted({r['page'] for r in self.object.recognized_rooms})
+        ctx['recognized_pages'] = sorted(
+            {r['page'] for r in self.object.recognized_rooms}
+            | {o['page'] for o in self.object.recognized_openings}
+        )
         return ctx
 
 

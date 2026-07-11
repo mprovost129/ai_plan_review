@@ -137,6 +137,27 @@ today:
     metric. Shown as a badge on both the plan detail header and each plan's
     row on the project detail page.
 
+    Designer Dashboard, Structure/Code/Energy/Accessibility breakdown:
+    `Plan.DASHBOARD_GROUPS` (`plans/models.py`) maps each `Finding.Category`
+    into one of the concept doc's 4 headline groups (Structure: stair,
+    guardrail, handrail; Code: smoke/CO, ceiling height, door width, egress
+    window, ventilation, garage separation, GFCI; Energy: insulation).
+    Accessibility maps to no categories on purpose — Stage 1 has no
+    accessibility rules yet, so `Plan.dashboard_status` reports it as
+    `not_applicable` rather than implying coverage that doesn't exist,
+    matching how known gaps are flagged elsewhere (photoelectric alarm
+    type, dual egress doors, handrail riser-count threshold). Same
+    severity-priority logic as `health_status`, scoped per group:
+    `not_checked` (before `run_all_checks`) / `violations` / `warnings` /
+    `clean`, each with a `violation_count`/`warning_count`. Pure aggregation
+    of existing `Finding` rows — no new model fields, no new AI calls. Shown
+    as 4 color-coded cards at the top of the plan detail page, above the
+    Drawing section. Verified against the real plan (Plan #6): Code shows 2
+    violations (missing primary/secondary egress door, still using the
+    plan's 2 known findings), Energy shows 1 warning (missing insulation
+    schedule), Structure shows clean, Accessibility shows "no Stage 1 rules
+    yet".
+
     Stage 2 first slice: `Plan.drawing_file` (PDF-only, validated by
     extension) plus `extracted_text`/`extracted_tables`/`text_extracted_at`.
     `plans/drawing_extraction.py`'s `extract_drawing_text(plan)` uses
@@ -148,21 +169,28 @@ today:
     triggers it and shows the raw text/tables read-only next to the
     checklist; nothing is auto-filled from it.
 
-    Geometry recognition, first slice: `plans/geometry_recognition.py`'s
+    Geometry recognition: `plans/geometry_recognition.py`'s
     `recognize_rooms(plan, page_number=1)` renders one page of the drawing
     to an image (`pypdfium2`) and sends it to Claude's vision API
-    (`claude-opus-4-8`, structured JSON output) asking it to identify room
-    labels and approximate bounding boxes. Real multi-sheet residential
-    plan sets almost never have the floor plan on page 1 (it's usually a
-    cover sheet, then site/foundation plans first) — the plan detail page
-    has a page-number field next to the "Recognize Rooms" button so the
-    user picks the sheet. Results are merged into `Plan.recognized_rooms`
-    per page (each room dict carries a `page` key; re-running a page
-    replaces only that page's entries), with `rooms_recognized_at` as the
-    last-run timestamp. This is an LLM's visual interpretation, **not**
-    precise CAD geometry — rooms can be missed, mislabeled, or placed
-    approximately; it does not attempt walls, doors, windows, stairs,
-    beams, foundations, or roof framing. Requires `ANTHROPIC_API_KEY` in
+    (`claude-opus-4-8`, structured JSON output) in a **single call** asking
+    it to identify rooms, doors, AND windows with approximate bounding
+    boxes — extending to doors/windows added no extra API cost, since it's
+    the same call with a bigger schema. Real multi-sheet residential plan
+    sets almost never have the floor plan on page 1 (it's usually a cover
+    sheet, then site/foundation plans first) — the plan detail page has a
+    page-number field next to the "Recognize Rooms" button so the user
+    picks the sheet. Results are merged into `Plan.recognized_rooms` /
+    `Plan.recognized_openings` per page (each entry carries a `page` key,
+    openings also carry `element_type`: `'door'`/`'window'`; re-running a
+    page replaces only that page's entries in each field), with
+    `rooms_recognized_at` as the last-run timestamp for both. This is an
+    LLM's visual interpretation, **not** precise CAD geometry — items can
+    be missed, mislabeled, or placed approximately; door/window `label` is
+    whatever tag/size text was legible (often blank) — dimensions are
+    never estimated. Walls, beams, foundations, and roof framing (the rest
+    of the concept doc's Stage 2 vision) are still not attempted — that
+    was explicitly scoped out as a multi-week research-grade undertaking
+    when this increment was decided. Requires `ANTHROPIC_API_KEY` in
     `.env`, and **each click bills a paid API call** — the button is
     labeled accordingly. This machine's outbound HTTPS goes through a
     TLS-inspecting local proxy, which broke the Anthropic SDK's requests
@@ -171,9 +199,11 @@ today:
     certificate store instead of the bundled one — harmless if no such
     proxy is present. Tests mock the Anthropic client
     (`plans/tests/test_geometry_recognition.py`) rather than calling the
-    real API; verified once against a real user-uploaded plan (Plan #6),
-    which correctly returned zero rooms on the cover sheet (page 1) and 11
-    correctly-labeled rooms on the actual first-floor plan (page 3).
+    real API; verified against a real user-uploaded plan (Plan #6): page 1
+    (cover sheet) correctly returned nothing, page 3 (first floor)
+    returned 11-12 correctly-labeled rooms plus 5 doors and 7 windows in
+    one call, with cropped-image inspection confirming a door and two
+    windows landed on their actual drawn locations.
 
     Zero-input variant: `find_floor_plan_pages(pdf_path)` locates likely
     floor-plan sheets for free (no vision call) by searching each page's
@@ -212,13 +242,19 @@ today:
     case-insensitive name and looks at that Room's `Finding`s: red
     (violation) / yellow (warning) / green (no findings) / gray (no
     matching checklist Room yet — most rooms, until bridged via "+ Add as
-    Room"). Served on demand (not stored) via `plans:plan-annotated-image`
+    Room"). Also draws `Plan.recognized_openings` (doors/windows) in a
+    fixed color by type (blue door, cyan window, thinner outline) — not
+    finding-status-based, since openings aren't linked to a checklist
+    entry. Served on demand (not stored) via `plans:plan-annotated-image`
     (`?page=N`, returns `image/png`); "View Page N Annotated" links appear
-    under the recognized-rooms table with a color legend. Matching is by
-    name only, not a stored FK — renaming either side after bridging
-    breaks the match silently (shows gray instead of erroring). Verified
-    against the real plan's page 3: gray boxes correctly drawn around
-    Kitchen, Lav, Hall, and Pantry matching their actual drawn boundaries.
+    under the recognized-rooms/openings tables with a color legend.
+    Matching is by name only, not a stored FK — renaming either side after
+    bridging breaks the match silently (shows gray instead of erroring).
+    Verified against the real plan's page 3: gray boxes correctly drawn
+    around Kitchen, Lav, Hall, and Pantry matching their actual drawn
+    boundaries; after adding door/window recognition, cropped-image
+    inspection also confirmed a door and two windows landed on their real
+    locations.
 - **Settings** live in `config/Settings/` split into `base.py`, `dev.py`,
   `prod.py`; `DJANGO_SETTINGS_MODULE` defaults to `config.Settings.dev` for
   tests (see `pyproject.toml`).

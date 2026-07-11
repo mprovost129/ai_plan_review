@@ -96,6 +96,57 @@ class Plan(models.Model):
             return 'warnings'
         return 'clean'
 
+    # Concept doc's Designer Dashboard: Finding categories grouped into the
+    # 4 headline areas. Accessibility has no Stage 1 checks yet — it's kept
+    # as an explicit group so the dashboard can say "not checked yet" rather
+    # than silently omitting it, matching this project's pattern of naming
+    # known gaps instead of implying coverage that doesn't exist.
+    DASHBOARD_GROUPS = {
+        'Structure': ('stair', 'guardrail', 'handrail'),
+        'Code': (
+            'smoke_co', 'ceiling_height', 'door_width', 'egress_window',
+            'ventilation', 'garage_separation', 'gfci',
+        ),
+        'Energy': ('insulation',),
+        'Accessibility': (),
+    }
+
+    @property
+    def dashboard_status(self):
+        """Per-group ({'Structure', 'Code', 'Energy', 'Accessibility'})
+        rollup of findings, for the concept doc's Designer Dashboard. Each
+        entry's 'status' is one of 'not_applicable' (no Stage 1 rules exist
+        for that group yet), 'not_checked' (rules exist but haven't been
+        run), or 'violations'/'warnings'/'clean' (same severity-priority
+        logic as health_status, scoped to that group's categories)."""
+        result = {}
+        for group_name, categories in self.DASHBOARD_GROUPS.items():
+            if not categories:
+                result[group_name] = {
+                    'status': 'not_applicable', 'violation_count': 0, 'warning_count': 0,
+                }
+                continue
+            if self.checks_run_at is None:
+                result[group_name] = {
+                    'status': 'not_checked', 'violation_count': 0, 'warning_count': 0,
+                }
+                continue
+            findings = self.findings.filter(category__in=categories)
+            violation_count = findings.filter(severity=Finding.Severity.VIOLATION).count()
+            warning_count = findings.filter(severity=Finding.Severity.WARNING).count()
+            if violation_count:
+                status = 'violations'
+            elif warning_count:
+                status = 'warnings'
+            else:
+                status = 'clean'
+            result[group_name] = {
+                'status': status,
+                'violation_count': violation_count,
+                'warning_count': warning_count,
+            }
+        return result
+
 
 class Room(models.Model):
     """A single room/space entry on a plan, and the checklist fields the

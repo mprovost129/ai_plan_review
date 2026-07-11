@@ -107,3 +107,31 @@ def test_render_annotated_page_draws_boxes(mock_render, plan):
     # The drawn bounding box/label should mean the image is no longer
     # uniformly white, without pinning down exact outline pixel positions.
     assert image.tobytes() != base_image.tobytes()
+
+
+@pytest.mark.django_db
+@patch('plans.plan_visualization.render_page_png')
+def test_render_annotated_page_draws_doors_and_windows(mock_render, plan):
+    base_image = Image.new('RGB', (200, 200), color='white')
+    buffer = io.BytesIO()
+    base_image.save(buffer, format='PNG')
+    mock_render.return_value = buffer.getvalue()
+
+    plan.drawing_file.save('test.pdf', SimpleUploadedFile('test.pdf', b'%PDF-1.4 fake'), save=True)
+    plan.recognized_rooms = []
+    plan.recognized_openings = [
+        {
+            'label': '3068', 'element_type': 'door', 'confidence': 'high', 'page': 3,
+            'bounding_box': {'x_min': 0.05, 'y_min': 0.05, 'x_max': 0.15, 'y_max': 0.1},
+        },
+        {
+            'label': '', 'element_type': 'window', 'confidence': 'medium', 'page': 3,
+            'bounding_box': {'x_min': 0.6, 'y_min': 0.6, 'x_max': 0.8, 'y_max': 0.65},
+        },
+    ]
+    plan.save(update_fields=['recognized_rooms', 'recognized_openings'])
+
+    result = render_annotated_page(plan, 3)
+
+    image = Image.open(io.BytesIO(result))
+    assert image.tobytes() != base_image.tobytes()
